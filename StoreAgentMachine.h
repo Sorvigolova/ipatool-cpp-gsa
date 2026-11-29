@@ -26,9 +26,9 @@ typedef struct uc_struct uc_engine;
 //      auto sa = StoreAgentMachine::Create(coreFP, commerceCore,
 //                                          commerceKit, coreFPIcxs, storeagent);
 //      auto globalCtx = sa->InitializeGlobal(hardwareID);  // raw MAC bytes
-//      auto session   = sa->InitializeSession(globalCtx, dpInfo);
-//      sa->DecryptChunk(session, data);   // in-place, 32 KB at a time
-//      sa->CloseSession(session);
+//      auto cryptRef   = sa->InitializeSession(globalCtx, dpInfo);
+//      sa->DecryptChunk(cryptRef, data);   // in-place, 32 KB at a time
+//      sa->CloseSession(cryptRef);
 // ─────────────────────────────────────────────────────────────────────────────
 class StoreAgentMachine {
 public:
@@ -48,16 +48,16 @@ public:
     // Returns a uint32 context handle.
     uint32_t InitializeGlobal(std::span<const uint8_t> hardwareID);
 
-    // Step 2: initialize a decryption session using dpInfo from the download Sinf.
-    // Returns a uint64 session handle.
+    // Step 2: initialize a decryption cryptRef using dpInfo from the download Sinf.
+    // Returns a uint64 cryptRef handle.
     uint64_t InitializeSession(uint32_t globalCtx,
                                std::span<const uint8_t> dpInfo);
 
     // Decrypt one chunk in-place (max kChunkSize bytes).
-    void DecryptChunk(uint64_t session, std::span<uint8_t> data);
+    void DecryptChunk(uint64_t cryptRef, std::span<uint8_t> data);
 
-    // Close the session.
-    void CloseSession(uint64_t session);
+    // Close the cryptRef.
+    void CloseSession(uint64_t cryptRef);
 
     // kbsync blob for an account DSID — FairPlayKeybagSyncData, the
     // storeagent function behind -[… _kbSyncDataWithDSID:]. Takes the context
@@ -145,15 +145,15 @@ private:
     static constexpr uint64_t kPageSize     = 0x1000;
 
     // ── entry points (hardcoded offsets from storeagent.go) ──────────────────
-    static constexpr uint64_t FairPlayInitContext     = kAgentBase + 0x0c5fc0; // _XtCqEf5X
-    static constexpr uint64_t kSessionInit  = kAgentBase + 0x0debd0;
-    static constexpr uint64_t kDecryptEntry = kAgentBase + 0x0ee700;
-    static constexpr uint64_t kSessionClose = kAgentBase + 0x1212d0;
+    static constexpr uint64_t FairPlayInitContext      = kAgentBase + 0x0c5fc0; // _XtCqEf5X
+    static constexpr uint64_t FairPlayCryptBegin       = kAgentBase + 0x0debd0; // _NOAHabXy
+    static constexpr uint64_t FairPlayDecryptOneSample = kAgentBase + 0x0ee700; // _YHrWZQ6wU
+    static constexpr uint64_t FairPlayCryptEndAll      = kAgentBase + 0x1212d0; // _Hz73b
     // (ctx, dsid, 0, 1, &outPtr, &outLen) -> 0 on success
     static constexpr uint64_t FairPlayKeybagSyncData   = kAgentBase + 0x0c93c0; // _Mt76Vq80ux
     // (globalCtx, keybag, len) — FairPlay keybag import used by
     // -[ADIProvisioningOperation run] ("Imported FP keybag from machine provisioning")
-    static constexpr uint64_t FairPlayImportKeybagData = kAgentBase + 0x0d5ce0; // _ha0dkchaters6
+    static constexpr uint64_t FairPlayImportKeybagData = kAgentBase + 0x0d5ce0; // _lCUad
 
     // ADI wrappers (storeagent 10.9, Pisa-215.1), all return int32 status:
     //   start (u64 dsid, u8* spim, u32 len, u8** cpim, u32* cpimLen, u32* session)
@@ -200,5 +200,5 @@ private:
     std::array<uint8_t, 16>   hostUUID_{};
     std::unique_ptr<SapShims> shims_;
     uint64_t                  scratchCursor_ = 0;
-    uint64_t                  disposeFn_     = 0; // CommerceKit FairPlayDisposeStorage
+    uint64_t                  FairPlayDisposeStorage     = 0; // _jEHf8Xzsv8K (CommerceKit)
 };

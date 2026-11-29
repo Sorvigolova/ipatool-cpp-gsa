@@ -130,7 +130,7 @@ std::unique_ptr<StoreAgentMachine> StoreAgentMachine::Create(
     }
 
     // FairPlayDisposeStorage — frees buffers returned by FairPlay (kbsync)
-    try { m->disposeFn_ = imgCommerceKit->Export("_jEHf8Xzsv8K", kKitBase); } catch (...) {}
+    try { m->FairPlayDisposeStorage = imgCommerceKit->Export("_jEHf8Xzsv8K", kKitBase); } catch (...) {}
 
     return m;
 }
@@ -270,31 +270,31 @@ uint64_t StoreAgentMachine::InitializeSession(uint32_t globalCtx,
         throw std::runtime_error("StoreAgent dpInfo is empty");
 
     uint64_t dpAddr     = Scratch(dpInfo.data(), dpInfo.size());
-    uint64_t sessField  = Scratch(8); // uint64 out-param
+    uint64_t cryptRefField  = Scratch(8); // uint64 out-param
 
     int32_t status = static_cast<int32_t>(
-        Invoke(kSessionInit, {
+        Invoke(FairPlayCryptBegin, {
             uint64_t(globalCtx),
             dpAddr,
             uint64_t(dpInfo.size()),
-            sessField
+            cryptRefField
         }));
 
-    uint64_t session = GuestRead64(sessField);
+    uint64_t cryptRef = GuestRead64(cryptRefField);
     ClearScratch();
 
     if (status != 0)
         throw std::runtime_error(ipt::format("StoreAgent SessionInit returned {}", status));
-    if (!session)
-        throw std::runtime_error("StoreAgent SessionInit returned null session");
-    return session;
+    if (!cryptRef)
+        throw std::runtime_error("StoreAgent SessionInit returned null cryptRef");
+    return cryptRef;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  DecryptChunk — in-place decryption, up to kChunkSize bytes
 // ═══════════════════════════════════════════════════════════════════════════
 
-void StoreAgentMachine::DecryptChunk(uint64_t session, std::span<uint8_t> data) {
+void StoreAgentMachine::DecryptChunk(uint64_t cryptRef, std::span<uint8_t> data) {
     if (data.empty()) return;
     if (data.size() > kChunkSize)
         throw std::runtime_error(ipt::format("DecryptChunk: {} > {}", data.size(), kChunkSize));
@@ -302,8 +302,8 @@ void StoreAgentMachine::DecryptChunk(uint64_t session, std::span<uint8_t> data) 
     uint64_t addr = Scratch(data.data(), data.size());
 
     int32_t status = static_cast<int32_t>(
-        Invoke(kDecryptEntry, {
-            session,
+        Invoke(FairPlayDecryptOneSample, {
+            cryptRef,
             addr,
             uint64_t(data.size()),
             addr,   // output = same buffer (in-place)
@@ -324,9 +324,9 @@ void StoreAgentMachine::DecryptChunk(uint64_t session, std::span<uint8_t> data) 
 //  CloseSession
 // ═══════════════════════════════════════════════════════════════════════════
 
-void StoreAgentMachine::CloseSession(uint64_t session) {
-    if (!session) return;
-    int32_t st = static_cast<int32_t>(Invoke(kSessionClose, { session }));
+void StoreAgentMachine::CloseSession(uint64_t cryptRef) {
+    if (!cryptRef) return;
+    int32_t st = static_cast<int32_t>(Invoke(FairPlayCryptEndAll, { cryptRef }));
     ClearScratch();
     if (st != 0)
         throw std::runtime_error(ipt::format("StoreAgent CloseSession returned {}", st));
@@ -582,8 +582,8 @@ std::vector<uint8_t> StoreAgentMachine::KBSyncData(uint32_t globalCtx, uint64_t 
     std::vector<uint8_t> out(len);
     UCK(uc_mem_read(uc_, ptr, out.data(), len), "read kbsync");
 
-    if (disposeFn_) {
-        try { Invoke(disposeFn_, { ptr }); } catch (...) {} // non-fatal
+    if (FairPlayDisposeStorage) {
+        try { Invoke(FairPlayDisposeStorage, { ptr }); } catch (...) {} // non-fatal
     }
     return out;
 }
