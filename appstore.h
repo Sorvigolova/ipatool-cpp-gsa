@@ -52,7 +52,7 @@ std::string build_query(const std::map<std::string, std::string>& params);
 
 // Forward declaration — SapSigner.h for full type
 class SapSigner;
-class StoreAgentMachine;
+class CryptoEngine;
 
 class AppStore {
 public:
@@ -145,13 +145,6 @@ public:
                             const std::string& kbsyncB64 = "",
                             const std::string& songDownloadDoneEndpoint = "");
 
-    // When resolve_download regenerated a stale kbsync mid-flight (the download
-    // endpoint rejected the cached blob with HTTP >= 500), this holds the fresh
-    // base64 blob so the caller can cache it. Empty when no regeneration happened
-    // this call. A failed regeneration self-heals on the next run, which retries
-    // the endpoint and regenerates again — so no separate "rejected" flag.
-    const std::string& regenerated_kbsync() const { return m_regeneratedKbsync; }
-
     // When list_purchases had to fall back to the pod-less host because the
     // stored pod's hostname would not resolve, this holds the pod Apple routed
     // us to, so the caller can save it to the account (no relogin needed).
@@ -161,7 +154,7 @@ public:
 public:
     void set_debug(bool v); // also enables SapSigner HTTP dumps
 
-    // ── Store AMD (anisette) — 10.9 CoreADI under storeagent emulation ───────
+    // ── Store AMD (anisette) — 10.9 CoreADI via the AMS agent ───────
     // Native authentication (bag.xml?guid=&ix=6 → /auth/v1/native) and the
     // commerce download/purchase requests carry X-Apple-AMD / X-Apple-AMD-M
     // once the anonymous DSID (-1) is provisioned. The server drives it:
@@ -174,7 +167,7 @@ public:
     // --debug prints the exchange as "[ADI] …" lines.
 
     // ── kbsync ────────────────────────────────────────────────────────────────
-    // Generates the kbsync blob for an account DSID by running storeagent's
+    // Generates the kbsync blob for an account DSID by running the agent's
     // FairPlayInitContext + FairPlayKeybagSyncData under the
     // emulator. Local only — no request is sent to Apple. Throws on failure.
     std::vector<uint8_t> generate_kbsync(uint64_t dsid);
@@ -224,7 +217,6 @@ public:
 private:
     HttpClient m_http;
     bool       m_debug = false;
-    std::string m_regeneratedKbsync;     // fresh kbsync produced by a mid-resolve retry (for caching)
     std::string m_regeneratedPod;        // pod rediscovered via the pod-less list_purchases fallback
 
     // ── Store AMD state ───────────────────────────────────────────────────────
@@ -232,11 +224,11 @@ private:
     std::string m_bagMdFinish;           // bag md-finish-provisioning (if present)
     std::string m_bagAmdFinish;          // bag amd-finish-provisioning (if present)
     std::string m_mdFamily = "X-Apple-AMD"; // header family (AMD by default; MD if the server asks with x-apple-md-action)
-    std::shared_ptr<StoreAgentMachine> m_adi; // CoreADI + FairPlay, lives for the run
-    uint32_t    m_adiCtx = 0;            // FairPlay global context on m_adi (0 = not initialised yet)
+    std::shared_ptr<CryptoEngine> m_engine; // CoreADI + FairPlay, lives for the run
+    uint32_t    m_adiCtx = 0;            // FairPlay global context on m_engine (0 = not initialised yet)
 
     void init_store_adi(const std::string& cookieFile);
-    StoreAgentMachine& adi_machine();    // lazy create + import state (cheap: NO FairPlay init)
+    CryptoEngine& engine();    // lazy create + import state (cheap: NO FairPlay init)
     // GSA anisette: AdiRequestOTP(gsa machine DSID -2); provisions on demand via
     // gsa_provision_machine() when the DSID isn't provisioned yet. Fills an
     // AnisetteData (X-Apple-I-MD family) from the local emulated CoreADI.
@@ -260,12 +252,10 @@ private:
     // Software identity (majd/akd parity). Everything the GSA/Mid flow sends —
     // X-Mme-Device-Id and X-Apple-I-MD-LU — derives from one persisted 16-byte
     // seed, so provisioning and every later login present a single coherent
-    // machine. RINFO is captured at provisioning and persisted beside the seed.
+    // machine. RINFO is captured at provisioning and persisted in adi.pb (CoreADI).
     std::vector<uint8_t> m_gsaIdentifier;
-    uint64_t    m_gsaRinfo = 0;
-    std::string gsa_identity_path() const;   // sidecar next to the ADI state
-    void        gsa_load_identity();         // load-or-create seed (+ rinfo)
-    void        gsa_save_identity() const;   // persist seed + rinfo
+    uint64_t    m_gsaRinfo = 0;              // session fallback only; adi.pb is authoritative
+    void        gsa_load_identity();         // derive seed deterministically from host MAC
 
     // GSA "bag" (urls), fetched once via the bootstrap lookup and used by the
     // provisioning (midStart/Finish) paths. gsa_bag() returns the full URL for a
@@ -275,7 +265,7 @@ private:
     const std::map<std::string, std::string>& gsa_bag_all();  // fetch-once, return whole bag
     std::string gsa_bag(const std::string& key);
 
-    // Lazy FairPlayInitContext on m_adi — the slow part (~15-20 s under
+    // Lazy FairPlayInitContext on m_engine — the slow part (~15-20 s under
     // Unicorn). Only kbsync and the keybag import need the context; OTP
     // generation (X-Apple-MD headers) and erase do not, so they never pay for it.
     // IPATOOL_ADI_EAGER_FP=1 restores the old behaviour (init right at creation).
